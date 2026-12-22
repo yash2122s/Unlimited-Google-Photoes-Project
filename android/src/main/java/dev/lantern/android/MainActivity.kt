@@ -377,30 +377,68 @@ class MainActivity : ComponentActivity() {
                                 }) { Text("Run safe cleanup") }
                                 OutlinedButton(onClick = {
                                     val enable = !engine.webDashboardEnabled
-                                    engine.setWebDashboard(enable)
-                                    tick++
+                                    runJob {
+                                        engine.setWebDashboard(enable)
+                                        infoMsg = if (enable && engine.webDashboard?.isRunning == true) "Web UI listening on LAN port $WEB_DASHBOARD_PORT"
+                                            else if (enable) "Web UI failed to start — check logs"
+                                            else "Web UI stopped"
+                                    }
                                 }) { Text(if (engine.webDashboardEnabled) "Stop Web UI" else "Start Web UI") }
                             }
                             if (engine.webDashboardEnabled) {
                                 val url = "http://${lanIp.ifEmpty { "127.0.0.1" }}:$WEB_DASHBOARD_PORT"
+                                val running = engine.webDashboard?.isRunning == true
                                 val initPw = engine.dashboardAuth.initialPasswordHint
-                                Text("HomeDroid Dashboard: $url", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                var customPw by remember { mutableStateOf("") }
+                                Text(
+                                    "HomeDroid Dashboard: $url" + if (running) " · Listening on LAN" else " · Starting/Stopped",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
                                 if (initPw.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Admin password: $initPw (change in Security)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                        Text("Default password: $initPw", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                                         TextButton(onClick = {
                                             copyText("Lantern Dashboard Password", initPw)
-                                            infoMsg = "Admin password copied"
+                                            infoMsg = "Password copied"
                                         }) { Text("Copy pw") }
                                     }
                                 }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedTextField(
+                                        value = customPw,
+                                        onValueChange = { customPw = it },
+                                        singleLine = true,
+                                        placeholder = { Text("Custom password (min 4 chars)") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(enabled = customPw.length >= 4, onClick = {
+                                        val nextPw = customPw
+                                        runJob {
+                                            engine.dashboardAuth.changeAdminPassword(nextPw)
+                                            infoMsg = "Dashboard password updated"
+                                        }
+                                        customPw = ""
+                                    }) { Text("Set") }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("No SSL warnings · Permanent browser login", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        runJob {
+                                            engine.dashboardAuth.changeAdminPassword(DashboardAuthManager.DEFAULT_ADMIN_PASSWORD)
+                                            infoMsg = "Password reset to ${DashboardAuthManager.DEFAULT_ADMIN_PASSWORD}"
+                                        }
+                                    }) { Text("Reset to 12345") }
+                                    Spacer(Modifier.weight(1f))
                                     TextButton(onClick = {
                                         copyText("Lantern Web URL", url)
                                         infoMsg = "Dashboard URL copied"
                                     }) { Text("Copy URL") }
                                 }
+                                Text(
+                                    "Other phone unreachable? Keep both on same Wi-Fi, disable Router AP/Client Isolation, and pause mobile data if Wi-Fi has no internet.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }

@@ -109,7 +109,11 @@ class WebDashboardServer(
                 try {
                     val client = sock.accept()
                     val addr = client.inetAddress
-                    if (!addr.isLoopbackAddress && !addr.isSiteLocalAddress && !addr.isLinkLocalAddress) {
+                    val isLan = addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+                        (addr is java.net.Inet6Address && addr.hostAddress?.contains("::ffff:192.168.") == true) ||
+                        (addr is java.net.Inet6Address && addr.hostAddress?.contains("::ffff:10.") == true) ||
+                        (addr is java.net.Inet6Address && addr.hostAddress?.contains("::ffff:172.") == true)
+                    if (!isLan) {
                         runCatching { client.close() }
                         continue
                     }

@@ -6,7 +6,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
-const val LANTERN_VERSION = "2.2.0"
+const val LANTERN_VERSION = "2.2.1"
 
 data class DeviceTelemetry(
     val batteryPercent: Int = -1,

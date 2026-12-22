@@ -36,10 +36,14 @@ class DashboardAuthManager(
     private val rng = SecureRandom()
     private val lock = Any()
 
+    companion object {
+        const val DEFAULT_ADMIN_PASSWORD = "12345"
+    }
+
     init {
         synchronized(lock) {
             if (store["adminHash"].isEmpty()) {
-                val initial = legacyTokenProvider().ifEmpty { secret().take(12) }
+                val initial = DEFAULT_ADMIN_PASSWORD
                 setPasswordLocked("adminHash", initial)
                 store.put("initialAdminPassword" to initial)
             }
