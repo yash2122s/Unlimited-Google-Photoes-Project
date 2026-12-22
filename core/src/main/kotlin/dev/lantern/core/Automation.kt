@@ -150,3 +150,40 @@ fun formatUptime(startMs: Long, nowMs: Long = System.currentTimeMillis()): Strin
         else -> "${mins}m ${sec % 60}s"
     }
 }
+
+data class TelemetrySample(
+    val timestamp: Long,
+    val cpuPercent: Double,
+    val ramPercent: Double,
+    val batteryPercent: Int,
+    val temperatureC: Double,
+    val speedBps: Long,
+    val storageUsedPercent: Double
+)
+
+/**
+ * Thread-safe bounded ring buffer for real-time HomeDroid dashboard graphs.
+ */
+class TelemetryHistory(private val maxSamples: Int = 720) {
+    private val samples = ArrayDeque<TelemetrySample>(maxSamples)
+    private val lock = Any()
+
+    fun record(sample: TelemetrySample) = synchronized(lock) {
+        if (samples.size >= maxSamples) samples.removeFirst()
+        samples.addLast(sample)
+    }
+
+    fun window(windowMs: Long, maxPoints: Int = 120): List<TelemetrySample> = synchronized(lock) {
+        val cutoff = System.currentTimeMillis() - windowMs
+        val filtered = samples.filter { it.timestamp >= cutoff }
+        if (filtered.size <= maxPoints) return filtered
+        val step = (filtered.size.toDouble() / maxPoints).coerceAtLeast(1.0)
+        val out = ArrayList<TelemetrySample>(maxPoints)
+        var idx = 0.0
+        while (idx.toInt() < filtered.size && out.size < maxPoints) {
+            out.add(filtered[idx.toInt()])
+            idx += step
+        }
+        out
+    }
+}

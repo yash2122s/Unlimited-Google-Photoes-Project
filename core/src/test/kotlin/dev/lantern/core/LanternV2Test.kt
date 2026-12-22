@@ -302,4 +302,104 @@ class LanternV2Test {
             server.close()
         }
     }
+
+    @Test fun testPermanentDashboardAuthAndRolesAndRevocation() {
+        val dir = temp.newFolder("auth")
+        val auth = DashboardAuthManager(dir)
+        val initialPw = auth.initialPasswordHint
+        assertTrue(initialPw.isNotEmpty())
+
+        // Admin login creates a permanent session
+        val (adminTok, adminSess) = auth.login(initialPw, "Yash Laptop", "192.168.0.105")!!
+        assertEquals(DashboardRole.ADMIN, adminSess.role)
+        assertNotNull(auth.verifyToken(adminTok))
+
+        // Survives Hub restart (reload from disk)
+        val reloaded = DashboardAuthManager(dir)
+        assertNotNull(reloaded.verifyToken(adminTok))
+
+        // Configure read-only Viewer account
+        reloaded.setViewerPassword("view1234")
+        val (viewerTok, viewerSess) = reloaded.login("view1234", "Tablet", "192.168.0.110")!!
+        assertEquals(DashboardRole.VIEWER, viewerSess.role)
+        assertEquals(2, reloaded.listSessions().size)
+
+        // Revoke single trusted device
+        assertTrue(reloaded.revokeById(viewerSess.id))
+        assertNull(reloaded.verifyToken(viewerTok))
+        assertNotNull(reloaded.verifyToken(adminTok))
+
+        // Changing Admin password revokes ALL existing sessions
+        reloaded.changeAdminPassword("NewAdmin!99")
+        assertNull(reloaded.verifyToken(adminTok))
+        assertNull(reloaded.login(initialPw, "Old", "127.0.0.1"))
+        assertNotNull(reloaded.login("NewAdmin!99", "Laptop", "192.168.0.105"))
+    }
+
+    @Test fun testHomeDroidEndpointsLoginAndTraversalBlocked() {
+        val dir = temp.newFolder("hd")
+        val staging = temp.newFolder("hd-staging")
+        writeFile(staging, "DCIM/photo.jpg", "img-bytes".toByteArray())
+        val auth = DashboardAuthManager(dir)
+        auth.changeAdminPassword("hubpass")
+        val ledger = LedgerStore(dir)
+        val logs = DiagnosticLog()
+        val telemetry = TelemetryHistory()
+        telemetry.record(TelemetrySample(System.currentTimeMillis(), 15.0, 50.0, 80, 34.0, 1024L, 42.0))
+
+        val port = 18789
+        val server = WebDashboardServer(
+            port = port,
+            bindLocalOnly = true,
+            accessToken = "",
+            snapshotProvider = {
+                DashboardSnapshot(
+                    version = "2.1.0", deviceName = "Samsung Galaxy A70", mode = "Hub",
+                    status = "Online", uptime = "1d 2h", localIps = listOf("127.0.0.1"),
+                    pairedDevices = listOf("Xiaomi 12 Pro"), batteryPercent = 80, charging = true,
+                    temperatureC = 34.0, activeTransfer = TransferProgress(), ledgerStats = ledger.stats(),
+                    storage = StorageSnapshot(1000, 400, 600, 100, 0, 0, 500, StoragePressure.NORMAL),
+                    cloudCapability = "USER_ASSISTED", cloudLimitation = "Limited",
+                    cleanupSchedule = "Every 5 hours", nextCleanupAt = 0L, lastCleanupAt = 0L,
+                    autoSyncEnabled = true, lastError = "", history = emptyList(), cleanupHistory = emptyList()
+                )
+            },
+            ledgerProvider = { ledger },
+            logsProvider = { logs },
+            authManager = auth,
+            telemetryHistory = telemetry,
+            stagingDirProvider = { staging }
+        )
+        server.start()
+        try {
+            // Manifest is accessible for PWA install
+            val man = URL("http://127.0.0.1:$port/manifest.json").openConnection() as HttpURLConnection
+            assertEquals(200, man.responseCode)
+
+            // Login returns permanent HttpOnly cookie (Max-Age=315360000)
+            val login = URL("http://127.0.0.1:$port/api/login").openConnection() as HttpURLConnection
+            login.requestMethod = "POST"
+            login.doOutput = true
+            login.setRequestProperty("Content-Type", "application/json")
+            login.outputStream.use { it.write("""{"password":"hubpass","deviceLabel":"TestPC"}""".toByteArray()) }
+            assertEquals(200, login.responseCode)
+            val setCookie = login.getHeaderField("Set-Cookie").orEmpty()
+            assertTrue(setCookie.contains("Max-Age=315360000"))
+            assertTrue(setCookie.contains("HttpOnly"))
+            val cookiePair = setCookie.substringBefore(';')
+
+            // Path traversal on /api/media MUST be blocked
+            val trav = URL("http://127.0.0.1:$port/api/media?path=../../etc/passwd").openConnection() as HttpURLConnection
+            trav.setRequestProperty("Cookie", cookiePair)
+            assertEquals(404, trav.responseCode)
+
+            // Metrics endpoint returns recorded telemetry sample
+            val met = URL("http://127.0.0.1:$port/api/metrics?window=1h").openConnection() as HttpURLConnection
+            met.setRequestProperty("Cookie", cookiePair)
+            assertEquals(200, met.responseCode)
+            assertTrue(met.inputStream.bufferedReader().readText().contains("34.0"))
+        } finally {
+            server.close()
+        }
+    }
 }

@@ -383,12 +383,22 @@ class MainActivity : ComponentActivity() {
                             }
                             if (engine.webDashboardEnabled) {
                                 val url = "http://${lanIp.ifEmpty { "127.0.0.1" }}:$WEB_DASHBOARD_PORT"
-                                Text("Web Dashboard: $url", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                val initPw = engine.dashboardAuth.initialPasswordHint
+                                Text("HomeDroid Dashboard: $url", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                if (initPw.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Admin password: $initPw (change in Security)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = {
+                                            copyText("Lantern Dashboard Password", initPw)
+                                            infoMsg = "Admin password copied"
+                                        }) { Text("Copy pw") }
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Token: ${engine.webDashboardToken}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                    Text("No SSL warnings · Permanent browser login", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
-                                        copyText("Lantern Web URL", "$url/?token=${engine.webDashboardToken}")
-                                        infoMsg = "Dashboard URL with token copied"
+                                        copyText("Lantern Web URL", url)
+                                        infoMsg = "Dashboard URL copied"
                                     }) { Text("Copy URL") }
                                 }
                             }

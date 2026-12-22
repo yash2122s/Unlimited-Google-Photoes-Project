@@ -51,7 +51,29 @@ object AndroidPlatform {
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
         val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
-        DeviceTelemetry(pct, charging, tempTenths / 10.0)
+        val voltageMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        val tempC = tempTenths / 10.0
+        val am = context.getSystemService(android.app.ActivityManager::class.java)
+        val memInfo = android.app.ActivityManager.MemoryInfo()
+        val (ramUsed, ramTotal) = if (am != null) {
+            am.getMemoryInfo(memInfo)
+            (memInfo.totalMem - memInfo.availMem).coerceAtLeast(0L) to memInfo.totalMem
+        } else -1L to -1L
+        val thermal = when {
+            tempC >= 45.0 -> "CRITICAL"
+            tempC >= 40.0 -> "WARM"
+            else -> "NORMAL"
+        }
+        DeviceTelemetry(
+            batteryPercent = pct,
+            charging = charging,
+            temperatureC = tempC,
+            cpuPercent = -1.0,
+            ramUsedBytes = ramUsed,
+            ramTotalBytes = ramTotal,
+            batteryVoltageMv = voltageMv,
+            thermalStatus = thermal
+        )
     }.getOrDefault(DeviceTelemetry())
 
     @Suppress("DEPRECATION")

@@ -11,7 +11,12 @@ const val LANTERN_VERSION = "2.0.0"
 data class DeviceTelemetry(
     val batteryPercent: Int = -1,
     val charging: Boolean = false,
-    val temperatureC: Double = 0.0
+    val temperatureC: Double = 0.0,
+    val cpuPercent: Double = -1.0,
+    val ramUsedBytes: Long = -1L,
+    val ramTotalBytes: Long = -1L,
+    val batteryVoltageMv: Int = -1,
+    val thermalStatus: String = "NORMAL"
 )
 
 class Engine(
@@ -43,6 +48,8 @@ class Engine(
     val cloudManager = CloudVerificationManager(settings, ledger)
     val storageManager = StorageManager(settings, ledger, cloudManager, spaceProvider)
     val cleanupEngine = CleanupEngine(settings, journal, ledger, cloudManager, logs)
+    val dashboardAuth = DashboardAuthManager(dir) { settings["webDashboardToken"] }
+    val telemetryHistory = TelemetryHistory(720)
     private val backoff = BackoffPolicy(initialMs = 3_000L, maxMs = 60_000L)
     val startedAtMs: Long = System.currentTimeMillis()
 
@@ -128,10 +135,49 @@ class Engine(
         return report
     }
 
-    fun dashboardSnapshot(): DashboardSnapshot {
+    fun recordTelemetrySample(): DeviceTelemetry {
         val tel = runCatching { telemetryProvider() }.getOrDefault(DeviceTelemetry())
+        val st = storageSnapshot()
+        val ramPct = if (tel.ramTotalBytes > 0L && tel.ramUsedBytes >= 0L) (100.0 * tel.ramUsedBytes / tel.ramTotalBytes).coerceIn(0.0, 100.0) else -1.0
+        val storagePct = if (st.totalBytes > 0L) (100.0 * st.usedBytes / st.totalBytes).coerceIn(0.0, 100.0) else 0.0
+        telemetryHistory.record(
+            TelemetrySample(
+                timestamp = System.currentTimeMillis(),
+                cpuPercent = tel.cpuPercent,
+                ramPercent = ramPct,
+                batteryPercent = tel.batteryPercent,
+                temperatureC = tel.temperatureC,
+                speedBps = transfer.bytesPerSec,
+                storageUsedPercent = storagePct
+            )
+        )
+        return tel
+    }
+
+    fun controlService(service: String, action: String): String {
+        logs.info("SERVICE", "$service -> $action")
+        return when (service.lowercase() to action.lowercase()) {
+            "hub" to "restart", "sync" to "restart" -> { stop(); if (enabled) start(); "Restarted" }
+            "hub" to "stop", "sync" to "pause" -> { enable(false); "Paused" }
+            "hub" to "start", "sync" to "resume" -> { enable(true); "Running" }
+            "discovery" to "rescan", "scanner" to "rescan", "scanner" to "reindex" -> { scanNow(); "Scan triggered" }
+            "cleanup" to "run" -> {
+                val r = runCleanupNow()
+                "Deleted ${r.deleted}, skipped ${r.skipped} (${formatBytes(r.bytesReclaimed)})"
+            }
+            "database" to "backup" -> {
+                val out = File(dir, "ledger-backup-${System.currentTimeMillis()}.enc")
+                exportLedgerBackup(out, webDashboardToken.padEnd(8, '0'))
+                "Saved ${out.name}"
+            }
+            else -> "No action performed for $service/$action"
+        }
+    }
+
+    fun dashboardSnapshot(): DashboardSnapshot {
+        val tel = recordTelemetrySample()
         return DashboardSnapshot(
-            version = LANTERN_VERSION,
+            version = "2.1.0",
             deviceName = device,
             mode = if (receiving) "Hub (Receiver)" else "Sender",
             status = message,
@@ -141,6 +187,11 @@ class Engine(
             batteryPercent = tel.batteryPercent,
             charging = tel.charging,
             temperatureC = tel.temperatureC,
+            cpuPercent = tel.cpuPercent,
+            ramUsedBytes = tel.ramUsedBytes,
+            ramTotalBytes = tel.ramTotalBytes,
+            batteryVoltageMv = tel.batteryVoltageMv,
+            thermalStatus = tel.thermalStatus,
             activeTransfer = transfer,
             ledgerStats = ledger.stats(cloudManager.destinationId),
             storage = storageSnapshot(),
@@ -152,7 +203,9 @@ class Engine(
             autoSyncEnabled = trustedNetworkPolicy().autoSyncEnabled,
             lastError = lastError,
             history = history,
-            cleanupHistory = cleanupEngine.history
+            cleanupHistory = cleanupEngine.history,
+            connectedSenders = connectedSenders,
+            enabled = enabled
         )
     }
 
@@ -173,12 +226,25 @@ class Engine(
             ledgerProvider = { ledger },
             logsProvider = { logs },
             onRunCleanup = { runCleanupNow(dryRun = false) },
-            sslIdentity = if (useHttps) identity else null
+            sslIdentity = if (useHttps) identity else null,
+            authManager = dashboardAuth,
+            telemetryHistory = telemetryHistory,
+            stagingDirProvider = { stagingDirResolver(folder) },
+            onServiceAction = { svc, act -> controlService(svc, act) },
+            peersProvider = { peers },
+            onRevokePeer = { key -> settings.put(key to ""); logs.info("PAIR", "Revoked paired device via Web UI") },
+            onUpdateSettings = { key, value ->
+                when (key) {
+                    "cleanupSchedule" -> cleanupEngine.setSchedule(CleanupSchedule.fromKey(value))
+                    "reserveGb" -> settings.put("reserveGb" to value.toLongOrNull()?.coerceIn(1L, 500L)?.toString().orEmpty())
+                    "autoSyncEnabled" -> settings.put("autoSyncEnabled" to if (value == "true" || value == "yes") "yes" else "no")
+                }
+            }
         )
         runCatching {
             server.start()
             webDashboard = server
-            logs.info("WEB", "Local web dashboard started at ${server.urlHint(localLanIps().firstOrNull())}")
+            logs.info("WEB", "HomeDroid web dashboard started at ${server.urlHint(localLanIps().firstOrNull())}")
         }.onFailure {
             logs.error("WEB", "Failed to start web dashboard: ${it.message}")
             message = "Web dashboard failed to start: ${it.message}"
