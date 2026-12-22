@@ -412,21 +412,20 @@ class LedgerStore(private val dir: File) {
         meta["updatedAt"] = System.currentTimeMillis().toString()
         val temp = File(dir, "$SNAPSHOT_NAME.new")
         FileOutputStream(temp).use { fos ->
-            BufferedWriter(OutputStreamWriter(fos, StandardCharsets.UTF_8)).use { w ->
-                w.write("$HEADER_PREFIX$SCHEMA_VERSION\n")
-                for ((k, v) in meta) {
-                    w.write("$META_PREFIX${esc(k)}\t${esc(v)}\n")
-                }
-                for (r in byDestHash.values) {
-                    w.write(encodeRecord(r))
-                    w.write("\n")
-                }
-                for (s in sourceRefs.values) {
-                    w.write(encodeSource(s))
-                    w.write("\n")
-                }
-                w.flush()
+            val w = BufferedWriter(OutputStreamWriter(fos, StandardCharsets.UTF_8))
+            w.write("$HEADER_PREFIX$SCHEMA_VERSION\n")
+            for ((k, v) in meta) {
+                w.write("$META_PREFIX${esc(k)}\t${esc(v)}\n")
             }
+            for (r in byDestHash.values) {
+                w.write(encodeRecord(r))
+                w.write("\n")
+            }
+            for (s in sourceRefs.values) {
+                w.write(encodeSource(s))
+                w.write("\n")
+            }
+            w.flush()
             fos.fd.sync()
         }
         if (snapshotFile.exists()) {
