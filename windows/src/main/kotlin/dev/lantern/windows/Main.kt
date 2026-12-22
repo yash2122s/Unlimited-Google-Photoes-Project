@@ -128,13 +128,57 @@ fun main() {
     val progress = e.transfer
     val history = e.history
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    Surface(Modifier.fillMaxSize(),color=Color(0xFFF5F7F2)) {
+        val lStats = remember(tick) { e.ledger.stats(e.cloudManager.destinationId) }
+        val storage = remember(tick) { e.storageSnapshot() }
+        var infoMsg by remember { mutableStateOf("") }
+        Surface(Modifier.fillMaxSize(),color=Color(0xFFF5F7F2)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text("Lantern",style=MaterialTheme.typography.h4)
-            Text("Local photo and video transfer",style=MaterialTheme.typography.body2)
+            Text("Lantern v$LANTERN_VERSION",style=MaterialTheme.typography.h4)
+            Text("Autonomous zero-touch local photo and video backup · Uptime ${formatUptime(e.startedAtMs)}",style=MaterialTheme.typography.body2,color=Color.DarkGray)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 listOf(false to "Send",true to "Receive as Hub").forEach { (hub,label) ->
                     OutlinedButton(onClick={ e.mode(hub); qr=""; error=""; nearby=emptyList(); pairingStatus=""; requestingPin=""; tick++ },enabled=e.receiving!=hub) { Text(label) }
+                }
+            }
+            Card(Modifier.fillMaxWidth(),elevation=1.dp) {
+                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Text("Backup Ledger Summary",style=MaterialTheme.typography.subtitle2)
+                    Text("Unique: ${lStats.totalUnique} · Skipped: ${lStats.duplicateSkipped} · Cloud OK: ${lStats.cloudVerified} · Unknown: ${lStats.unknownCloudStatus} · Cleaned: ${lStats.filesCleaned}",style=MaterialTheme.typography.caption)
+                    if (e.receiving) {
+                        Text("Storage: ${formatBytes(storage.availableBytes)} free / ${formatBytes(storage.totalBytes)} · Reserve ${formatBytes(storage.reservedBytes)} (${storage.pressure.name})",style=MaterialTheme.typography.caption,color=Color.DarkGray)
+                    }
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick={
+                            Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(e.logs.exportText()), null)
+                            infoMsg = "Diagnostic logs copied"
+                        }) { Text("Copy logs") }
+                        if (e.receiving) {
+                            TextButton(onClick={
+                                val r = e.runCleanupNow()
+                                infoMsg = "Cleanup: ${r.deleted} removed, ${r.skipped} retained (${formatBytes(r.bytesReclaimed)})"
+                                tick++
+                            }) { Text("Run safe cleanup") }
+                        }
+                        if (System.getProperty("os.name").lowercase().contains("win")) {
+                            val startOn = e.settings["windowsStartup"] == "yes"
+                            TextButton(onClick={
+                                val next = !startOn
+                                runCatching {
+                                    val exe = ProcessHandle.current().info().command().orElse("")
+                                    val regKey = """HKCU\Software\Microsoft\Windows\CurrentVersion\Run"""
+                                    if (next && exe.endsWith(".exe", true)) {
+                                        ProcessBuilder("reg", "add", regKey, "/v", "Lantern", "/t", "REG_SZ", "/d", "\"$exe\"", "/f").start().waitFor()
+                                    } else {
+                                        ProcessBuilder("reg", "delete", regKey, "/v", "Lantern", "/f").start().waitFor()
+                                    }
+                                    e.settings.put("windowsStartup" to if (next) "yes" else "")
+                                    infoMsg = if (next) "Enabled launch at Windows startup" else "Disabled launch at Windows startup"
+                                }.onFailure { infoMsg = "Startup toggle unavailable: ${it.message}" }
+                                tick++
+                            }) { Text(if (startOn) "Startup: ON" else "Startup: OFF") }
+                        }
+                    }
+                    if (infoMsg.isNotEmpty()) Text(infoMsg,style=MaterialTheme.typography.caption,color=MaterialTheme.colors.primary)
                 }
             }
             Card(Modifier.fillMaxWidth(),elevation=1.dp) {
@@ -154,7 +198,7 @@ fun main() {
                         LinearProgressIndicator(progress=frac,modifier=Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                             Text("${percent(progress.fileBytes, progress.fileTotal)}% · ${formatBytes(progress.fileBytes)} / ${formatBytes(progress.fileTotal)}",style=MaterialTheme.typography.caption)
-                            Text("${formatSpeed(progress.bytesPerSec)} · ETA ${formatEta(progress.etaSeconds)}",style=MaterialTheme.typography.caption)
+                            Text("${formatSpeed(progress.bytesPerSec)} · ${formatMbps(progress.bytesPerSec)} · ETA ${formatEta(progress.etaSeconds)}",style=MaterialTheme.typography.caption)
                         }
                         if (progress.batchTotal > 0L && progress.filesTotal > 1) {
                             val batchFrac = (progress.batchBytes.toFloat() / progress.batchTotal.toFloat()).coerceIn(0f, 1f)

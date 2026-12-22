@@ -54,7 +54,8 @@ class SafTree(private val context: Context, private val resolver: ContentResolve
     override fun children(dir: Node) = query(DC.buildChildDocumentsUriUsingTree(base,dir.id))
     override fun open(n: Node) = resolver.openInputStream(uri(n.id)) ?: error("File unavailable")
     override fun create(parent: Node,name: String,directory: Boolean): Node {
-        val item = DC.createDocument(resolver,uri(parent.id),if(directory) D.MIME_TYPE_DIR else "application/octet-stream",name)
+        val mime = if (directory) D.MIME_TYPE_DIR else if (name.endsWith(".part")) "application/octet-stream" else inferMimeType(name)
+        val item = DC.createDocument(resolver,uri(parent.id),mime,name)
             ?: error("Cannot create file. Check space and folder permission.")
         return query(item).single()
     }
@@ -75,4 +76,6 @@ class SafTree(private val context: Context, private val resolver: ContentResolve
         return query(saved).single().also { notifyMediaStore(it) }
     }
     override fun remove(n: Node) { check(DC.deleteDocument(resolver,uri(n.id))) }
+    override fun changeToken(n: Node): String? =
+        if (!n.dir && n.size >= 0L && n.modified > 0L) "${n.size}:${n.modified}" else null
 }

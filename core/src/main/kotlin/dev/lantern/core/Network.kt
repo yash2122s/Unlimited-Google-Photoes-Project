@@ -458,6 +458,13 @@ class Hub(private val id: Identity, private val dest: Destination, private val c
           private val onProgress: (TransferProgress)->Unit = {},
           private val onEvent: (TransferEvent)->Unit = {},
           private val onRequests: ()->Unit = {},
+          private val ledger: LedgerStore? = null,
+          private val cloudDestinationId: () -> String = { "google-photos-default" },
+          private val storageCheck: (Long) -> Boolean = { true },
+          private val onBeforeStorageFull: () -> Unit = {},
+          private val onActiveTransfer: (String, Boolean) -> Unit = { _, _ -> },
+          private val onLog: (String, String) -> Unit = { _, _ -> },
+          private val stagingPathResolver: (Node) -> String = { it.id },
           private val status: (String)->Unit): Closeable {
     private val listener = id.server.serverSocketFactory.createServerSocket() as SSLServerSocket
     private val udp = MulticastSocket(null)
@@ -465,6 +472,7 @@ class Hub(private val id: Identity, private val dest: Destination, private val c
     private val destLock = Any()
     private val recentlySaved = mutableMapOf<Content,Node>()
     @Volatile private var stopped = false
+    val activeSenders: MutableSet<String> = Collections.synchronizedSet(mutableSetOf<String>())
     init {
         try {
             listener.reuseAddress = true
@@ -562,6 +570,7 @@ class Hub(private val id: Identity, private val dest: Destination, private val c
         }
         val token = i.readUTF()
         val sender = id.peer(token)
+        activeSenders.add(sender)
         status("Checking destination for "+sender)
         val catalog = Catalog(dest,cache,journal,destLock,recentlySaved)
         try {
@@ -578,10 +587,39 @@ class Hub(private val id: Identity, private val dest: Destination, private val c
                 id.peer(token)
                 val path = i.readUTF()
                 val c = Content(i.readLong(),i.readUTF())
+                val destId = cloudDestinationId()
                 val release = catalog.acquirePartial(sender,path)
+                val fileStartedAt = System.currentTimeMillis()
+                var activePath = ""
                 try {
-                    if (catalog.present(c)) { log.info("HUB HAVE "+path+" ("+c.size+")"); w.say("HAVE"); continue }
+                    // Permanent ledger deduplication: even if a verified staging copy was deleted,
+                    // never request re-upload of content already permanently backed up for this destination.
+                    if (ledger != null && ledger.hasVerifiedCloudOrDeleted(destId, c.sha)) {
+                        ledger.recordDuplicateSkipped()
+                        log.info("HUB LEDGER HAVE "+path+" ("+c.size+")")
+                        onLog("DEDUP", "Skipped via permanent ledger: $path")
+                        w.say("HAVE")
+                        continue
+                    }
+                    if (catalog.present(c)) {
+                        ledger?.recordDuplicateSkipped()
+                        log.info("HUB HAVE "+path+" ("+c.size+")")
+                        w.say("HAVE")
+                        continue
+                    }
+                    // Storage exhaustion protection: try eligible cleanup first, then pause cleanly.
+                    if (!storageCheck(c.size)) {
+                        runCatching { onBeforeStorageFull() }
+                        if (!storageCheck(c.size)) {
+                            onLog("STORAGE", "Paused transfer (storage full): $path (${formatBytes(c.size)})")
+                            onEvent(TransferEvent(System.currentTimeMillis(), "Storage full — transfer paused", path, false))
+                            w.say("ERR STORAGE_FULL")
+                            return
+                        }
+                    }
                     val part = catalog.partial(sender,path,c)
+                    activePath = stagingPathResolver(part.node)
+                    onActiveTransfer(activePath, true)
                     var offset = part.node.size
                     log.info("HUB OFFSET "+offset+"/"+c.size+" "+path)
                     w.out.writeUTF("OFFSET"); w.out.writeLong(offset); w.out.flush()
@@ -663,14 +701,31 @@ class Hub(private val id: Identity, private val dest: Destination, private val c
                     }
                     val saved = part.finish()
                     sessionFiles++
+                    val stagingPath = stagingPathResolver(saved)
+                    ledger?.markTransferCompleted(
+                        destinationId = destId,
+                        sha256 = c.sha,
+                        filename = saved.name,
+                        sizeBytes = c.size,
+                        sourceDeviceId = sender,
+                        sourceFolder = path.substringBeforeLast('/', ""),
+                        sourceFileId = "$sender:$path",
+                        stagingPath = stagingPath,
+                        transferStartedAt = fileStartedAt,
+                        mediaIndexed = true,
+                        cloudStatus = CloudBackupStatus.UNKNOWN
+                    )
                     log.info("HUB SAVED "+path+" ("+c.size+")")
+                    onLog("HUB", "Saved & verified ${saved.name} (${formatBytes(c.size)}) from $sender")
                     onEvent(TransferEvent(System.currentTimeMillis(), "Received ${saved.name}", "$sender · ${formatBytes(c.size)}", true))
                     w.say("SAVED")
                 } finally {
+                    if (activePath.isNotEmpty()) onActiveTransfer(activePath, false)
                     release()
                 }
             }
         } finally {
+            activeSenders.remove(sender)
             runCatching { catalog.flushCache() }
         }
     }
