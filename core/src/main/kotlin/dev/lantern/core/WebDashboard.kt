@@ -71,7 +71,9 @@ class WebDashboardServer(
     private val onServiceAction: (String, String) -> String = { _, _ -> "Unavailable" },
     private val peersProvider: () -> Map<String, String> = { emptyMap() },
     private val onRevokePeer: (String) -> Unit = {},
-    private val onUpdateSettings: (String, String) -> Unit = { _, _ -> }
+    private val onUpdateSettings: (String, String) -> Unit = { _, _ -> },
+    private val onCloudConfirm: (String, String) -> Int = { _, _ -> 0 },
+    private val onToggleProtect: (String, Boolean) -> Boolean = { _, _ -> false }
 ) : Closeable {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
@@ -252,7 +254,7 @@ class WebDashboardServer(
         if (method == "GET" && (path == "/" || path == "/index.html")) {
             val qTok = query["token"].orEmpty()
             val setCookie = if (qTok.isNotEmpty() && constantTimeEquals(accessToken, qTok)) {
-                "lantern_session=$qTok; HttpOnly; SameSite=Lax; Path=/; Max-Age=315360000"
+                "lantern_session=$qTok; HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000"
             } else null
             sendResponse(out, 200, "OK", "text/html; charset=utf-8", DASHBOARD_HTML.toByteArray(StandardCharsets.UTF_8), setCookie)
             return
@@ -263,7 +265,7 @@ class WebDashboardServer(
             return
         }
 
-        // Login endpoint (permanent trusted-device cookie: 10 years, no timeout!)
+        // Login endpoint (permanent trusted-device cookie: Chrome-compliant 400-day Max-Age with auto-renewal!)
         if (method == "POST" && path == "/api/login") {
             val params = parseJsonFlat(body)
             val password = params["password"].orEmpty()
@@ -274,13 +276,13 @@ class WebDashboardServer(
             val authRes = authManager?.login(password, deviceLabel, remoteIp)
             if (authRes != null) {
                 val (rawTok, sess) = authRes
-                val cookie = "lantern_session=$rawTok; HttpOnly; SameSite=Lax; Path=/; Max-Age=315360000"
+                val cookie = "lantern_session=$rawTok; HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000"
                 val json = """{"ok":true,"role":${jsonEsc(sess.role.name)},"sessionId":${jsonEsc(sess.id)},"device":${jsonEsc(sess.deviceLabel)}}"""
                 sendResponse(out, 200, "OK", "application/json", json.toByteArray(StandardCharsets.UTF_8), setCookie = cookie)
                 return
             }
             if (authManager == null && constantTimeEquals(accessToken, password)) {
-                val cookie = "lantern_session=$accessToken; HttpOnly; SameSite=Lax; Path=/; Max-Age=315360000"
+                val cookie = "lantern_session=$accessToken; HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000"
                 sendResponse(out, 200, "OK", "application/json", """{"ok":true,"role":"ADMIN","sessionId":"legacy"}""".toByteArray(StandardCharsets.UTF_8), setCookie = cookie)
                 return
             }
@@ -303,11 +305,13 @@ class WebDashboardServer(
             return
         }
         val isAdmin = session.role == DashboardRole.ADMIN
+        val activeTok = extractToken(headers, query)
+        val renewCookie = if (activeTok.isNotEmpty()) "lantern_session=$activeTok; HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000" else null
 
         when {
             method == "GET" && path == "/api/me" -> {
                 val json = """{"ok":true,"role":${jsonEsc(session.role.name)},"sessionId":${jsonEsc(session.id)},"device":${jsonEsc(session.deviceLabel)},"hasViewer":${authManager?.hasViewerAccount ?: false}}"""
-                sendResponse(out, 200, "OK", "application/json", json.toByteArray(StandardCharsets.UTF_8))
+                sendResponse(out, 200, "OK", "application/json", json.toByteArray(StandardCharsets.UTF_8), setCookie = renewCookie)
             }
             method == "GET" && path == "/api/health" -> {
                 val s = snapshotProvider()
@@ -315,7 +319,7 @@ class WebDashboardServer(
                 sendResponse(out, 200, "OK", "application/json", json.toByteArray(StandardCharsets.UTF_8))
             }
             method == "GET" && path == "/api/overview" -> {
-                sendResponse(out, 200, "OK", "application/json", buildOverviewJson(snapshotProvider()).toByteArray(StandardCharsets.UTF_8))
+                sendResponse(out, 200, "OK", "application/json", buildOverviewJson(snapshotProvider()).toByteArray(StandardCharsets.UTF_8), setCookie = renewCookie)
             }
             method == "GET" && path == "/api/metrics" -> {
                 val wMs = when (query["window"]?.lowercase()) {
@@ -428,6 +432,22 @@ class WebDashboardServer(
                 val report = onRunCleanup()
                 val json = """{"deleted":${report.deleted},"skipped":${report.skipped},"bytesReclaimed":${report.bytesReclaimed},"blockedReason":${jsonEsc(report.blockedReason)}}"""
                 sendResponse(out, 200, "OK", "application/json", json.toByteArray(StandardCharsets.UTF_8))
+            }
+            method == "POST" && path == "/api/cloud/confirm" -> {
+                if (!isAdmin) return sendForbidden(out)
+                val params = parseJsonFlat(body)
+                val sha = params["sha256"].orEmpty()
+                val note = params["note"].orEmpty().ifEmpty { "Confirmed via Web Dashboard" }
+                val count = if (sha.isNotEmpty()) onCloudConfirm(sha, note) else 0
+                sendResponse(out, 200, "OK", "application/json", """{"ok":true,"confirmed":$count}""".toByteArray(StandardCharsets.UTF_8))
+            }
+            method == "POST" && path == "/api/cloud/protect" -> {
+                if (!isAdmin) return sendForbidden(out)
+                val params = parseJsonFlat(body)
+                val sha = params["sha256"].orEmpty()
+                val protect = params["protect"] == "true" || params["protect"] == "1"
+                val ok = if (sha.isNotEmpty()) onToggleProtect(sha, protect) else false
+                sendResponse(out, 200, "OK", "application/json", """{"ok":$ok}""".toByteArray(StandardCharsets.UTF_8))
             }
             method == "POST" && path.startsWith("/api/service/") -> {
                 if (!isAdmin) return sendForbidden(out)
@@ -819,7 +839,11 @@ function renderPage(){
         "<div class='card'><div class='k'>Pending Verification</div><div class='v'>"+d.ledger.pendingCloud+"</div></div>"+
         "<div class='card'><div class='k'>Unknown Status</div><div class='v'>"+d.ledger.unknownCloud+"</div></div>"+
         "<div class='card'><div class='k'>Protected Files</div><div class='v'>"+d.ledger.protected+"</div></div>"+
-      "</div>";
+      "</div>"+
+      "<div class='card'><div class='row between'><b>Cloud Verification Center</b>"+(isAdm?"<button class='primary' onclick=\"confirmCloud('ALL')\">Confirm All Verified in Google Photos</button>":"")+"</div>"+
+      "<div class='sub' style='margin-top:4px'>Only confirm items after checking they are backed up inside Google Photos. Confirmed items become eligible for safe cleanup.</div>"+
+      "<div id='cloudList' style='overflow-x:auto;margin-top:10px'><div class='sub'>Loading records…</div></div></div>";
+    loadCloudCenter();
   } else if(state.tab==="cleanup"){
     el.innerHTML=
       "<div class='card'><div class='row between'><b>Smart Cleanup Scheduler</b>"+(isAdm?"<button class='primary' onclick='runCleanup()'>Run Safe Cleanup Now</button>":"")+"</div>"+

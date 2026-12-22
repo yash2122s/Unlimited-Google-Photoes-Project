@@ -376,7 +376,7 @@ class LanternV2Test {
             val man = URL("http://127.0.0.1:$port/manifest.json").openConnection() as HttpURLConnection
             assertEquals(200, man.responseCode)
 
-            // Login returns permanent HttpOnly cookie (Max-Age=315360000)
+            // Login returns Chrome-compliant 400-day HttpOnly cookie (Max-Age=34560000)
             val login = URL("http://127.0.0.1:$port/api/login").openConnection() as HttpURLConnection
             login.requestMethod = "POST"
             login.doOutput = true
@@ -384,9 +384,15 @@ class LanternV2Test {
             login.outputStream.use { it.write("""{"password":"hubpass","deviceLabel":"TestPC"}""".toByteArray()) }
             assertEquals(200, login.responseCode)
             val setCookie = login.getHeaderField("Set-Cookie").orEmpty()
-            assertTrue(setCookie.contains("Max-Age=315360000"))
+            assertTrue(setCookie.contains("Max-Age=34560000"))
             assertTrue(setCookie.contains("HttpOnly"))
             val cookiePair = setCookie.substringBefore(';')
+
+            // Active requests automatically renew the 400-day cookie
+            val me = URL("http://127.0.0.1:$port/api/me").openConnection() as HttpURLConnection
+            me.setRequestProperty("Cookie", cookiePair)
+            assertEquals(200, me.responseCode)
+            assertTrue(me.getHeaderField("Set-Cookie").orEmpty().contains("Max-Age=34560000"))
 
             // Path traversal on /api/media MUST be blocked
             val trav = URL("http://127.0.0.1:$port/api/media?path=../../etc/passwd").openConnection() as HttpURLConnection

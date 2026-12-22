@@ -19,22 +19,25 @@ object AndroidPlatform {
     const val CLEANUP_JOB_ID = 4201
     const val ALERT_CHANNEL_ID = "lantern_alerts"
 
+    fun resolveDocIdDiskPath(docId: String): File? {
+        val colon = docId.indexOf(':')
+        if (colon <= 0) return null
+        val volume = docId.substring(0, colon)
+        val rel = docId.substring(colon + 1).trimStart('/')
+        return if (volume.equals("primary", true)) {
+            @Suppress("DEPRECATION")
+            File(Environment.getExternalStorageDirectory(), rel)
+        } else {
+            File("/storage/$volume", rel)
+        }
+    }
+
     fun resolveTreeDiskDir(treeUriString: String): File? {
         if (treeUriString.isEmpty()) return null
         return runCatching {
             val uri = Uri.parse(treeUriString)
             val docId = DocumentsContract.getTreeDocumentId(uri) ?: return null
-            val colon = docId.indexOf(':')
-            if (colon <= 0) return null
-            val volume = docId.substring(0, colon)
-            val rel = docId.substring(colon + 1).trimStart('/')
-            val candidate = if (volume.equals("primary", true)) {
-                @Suppress("DEPRECATION")
-                File(Environment.getExternalStorageDirectory(), rel)
-            } else {
-                File("/storage/$volume", rel)
-            }
-            candidate.takeIf { it.isDirectory }
+            resolveDocIdDiskPath(docId)?.takeIf { it.isDirectory }
         }.getOrNull()
     }
 

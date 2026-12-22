@@ -37,7 +37,8 @@ object Session {
                 stagingDirResolver = { AndroidPlatform.resolveTreeDiskDir(it) },
                 ssidProvider = { AndroidPlatform.currentWifiSsid(app) },
                 telemetryProvider = { AndroidPlatform.readTelemetry(app) },
-                spaceProvider = { AndroidPlatform.storageSpace(it) }
+                spaceProvider = { AndroidPlatform.storageSpace(it) },
+                nodePathResolver = { _, node -> AndroidPlatform.resolveDocIdDiskPath(node.id)?.absolutePath ?: node.id }
             ).also { instance = it }
         }
     }

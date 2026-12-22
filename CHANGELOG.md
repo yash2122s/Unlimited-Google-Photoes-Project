@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.0] — 2026-12-22
+
+### Fixed
+- **Android SAF Storage Path Resolution**: Added `AndroidPlatform.resolveDocIdDiskPath()` and wired `nodePathResolver` into `Engine` / `LinkService` so `LedgerStore`, `Gallery`, `/api/media` preview/download, and `CleanupEngine` operate on real filesystem paths instead of raw SAF document IDs.
+- **Chrome 400-Day Cookie Cap**: Updated session cookie `Max-Age` to `34560000` (400 days) and added automatic sliding cookie renewal on `/api/me` and `/api/overview`.
+
+### Added
+- **Cloud Verification Center**: Added `POST /api/cloud/confirm` (single or batch `ALL`), `POST /api/cloud/protect`, and an interactive table in the **Cloud Backup** dashboard panel so admins can confirm Google Photos-verified files, protect items, and unlock safe cleanup.
+- **Dedicated A70 Thermal Guard**: Automatically pauses incoming Hub transfers at `>= 45°C` (configurable `thermalPauseC`) and resumes automatically after cooling down by `5°C`.
+
+### Changed
+- Android `versionCode` incremented to `4`, `versionName` updated to `2.2.0`. Windows `jpackage` version updated to `2.2.0`.
+
 ## [2.0.0] — 2026-12-22
 
 ### Added

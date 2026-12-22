@@ -6,7 +6,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
-const val LANTERN_VERSION = "2.0.0"
+const val LANTERN_VERSION = "2.2.0"
 
 data class DeviceTelemetry(
     val batteryPercent: Int = -1,
@@ -27,7 +27,8 @@ class Engine(
     private val stagingDirResolver: (String) -> File? = { key -> runCatching { File(key).takeIf { it.isDirectory } }.getOrNull() },
     private val ssidProvider: () -> String? = { null },
     private val telemetryProvider: () -> DeviceTelemetry = { DeviceTelemetry() },
-    private val spaceProvider: (File) -> Pair<Long, Long> = { f -> f.totalSpace.coerceAtLeast(0L) to f.usableSpace.coerceAtLeast(0L) }
+    private val spaceProvider: (File) -> Pair<Long, Long> = { f -> f.totalSpace.coerceAtLeast(0L) to f.usableSpace.coerceAtLeast(0L) },
+    private val nodePathResolver: (String, Node) -> String = { _, node -> node.id }
 ) {
     companion object {
         private val hashPool = Executors.newFixedThreadPool(
@@ -174,13 +175,32 @@ class Engine(
         }
     }
 
+    @Volatile var thermalPaused: Boolean = false
+        private set
+
+    fun isThermallyPaused(): Boolean {
+        val tel = runCatching { telemetryProvider() }.getOrDefault(DeviceTelemetry())
+        val pauseC = settings["thermalPauseC"].toDoubleOrNull()?.coerceIn(38.0, 55.0) ?: 45.0
+        val resumeC = (pauseC - 5.0).coerceAtLeast(32.0)
+        if (!thermalPaused && tel.temperatureC >= pauseC) {
+            thermalPaused = true
+            logs.warn("THERMAL", "Battery temperature ${tel.temperatureC}°C >= ${pauseC}°C — pausing incoming transfers")
+            recordEvent(TransferEvent(System.currentTimeMillis(), "Thermal Guard paused transfers", "${tel.temperatureC}°C (resumes at ${resumeC}°C)", false))
+        } else if (thermalPaused && tel.temperatureC > 0.0 && tel.temperatureC <= resumeC) {
+            thermalPaused = false
+            logs.info("THERMAL", "Battery cooled to ${tel.temperatureC}°C — resuming transfers")
+            recordEvent(TransferEvent(System.currentTimeMillis(), "Thermal Guard resumed transfers", "${tel.temperatureC}°C", true))
+        }
+        return thermalPaused
+    }
+
     fun dashboardSnapshot(): DashboardSnapshot {
         val tel = recordTelemetrySample()
         return DashboardSnapshot(
-            version = "2.1.0",
+            version = LANTERN_VERSION,
             deviceName = device,
             mode = if (receiving) "Hub (Receiver)" else "Sender",
-            status = message,
+            status = if (thermalPaused) "Paused (Thermal Guard)" else message,
             uptime = formatUptime(startedAtMs),
             localIps = localLanIps(),
             pairedDevices = peers.values.toList(),
@@ -191,7 +211,7 @@ class Engine(
             ramUsedBytes = tel.ramUsedBytes,
             ramTotalBytes = tel.ramTotalBytes,
             batteryVoltageMv = tel.batteryVoltageMv,
-            thermalStatus = tel.thermalStatus,
+            thermalStatus = if (thermalPaused) "CRITICAL_PAUSED" else tel.thermalStatus,
             activeTransfer = transfer,
             ledgerStats = ledger.stats(cloudManager.destinationId),
             storage = storageSnapshot(),
@@ -238,7 +258,30 @@ class Engine(
                     "cleanupSchedule" -> cleanupEngine.setSchedule(CleanupSchedule.fromKey(value))
                     "reserveGb" -> settings.put("reserveGb" to value.toLongOrNull()?.coerceIn(1L, 500L)?.toString().orEmpty())
                     "autoSyncEnabled" -> settings.put("autoSyncEnabled" to if (value == "true" || value == "yes") "yes" else "no")
+                    "thermalPauseC" -> settings.put("thermalPauseC" to value.toDoubleOrNull()?.coerceIn(38.0, 55.0)?.toString().orEmpty())
                 }
+            },
+            onCloudConfirm = { sha256, note ->
+                if (sha256 == "ALL") {
+                    var count = 0
+                    val destId = cloudManager.destinationId
+                    for (rec in ledger.allRecords()) {
+                        if (rec.cloudDestinationId == destId && rec.integrityStatus == IntegrityStatus.VERIFIED && !rec.isCloudConfirmedFor(destId)) {
+                            if (cloudManager.confirmUserAssisted(rec.sha256, note) != null) count++
+                        }
+                    }
+                    logs.info("CLOUD", "User confirmed $count file(s) backed up in Google Photos")
+                    count
+                } else {
+                    val res = cloudManager.confirmUserAssisted(sha256, note)
+                    if (res != null) {
+                        logs.info("CLOUD", "User confirmed ${res.originalFilename} backed up in Google Photos")
+                        1
+                    } else 0
+                }
+            },
+            onToggleProtect = { sha256, protect ->
+                ledger.markProtected(cloudManager.destinationId, sha256, protect) != null
             }
         )
         runCatching {
@@ -376,8 +419,11 @@ class Engine(
                                     ledger = ledger,
                                     cloudDestinationId = { cloudManager.destinationId },
                                     storageCheck = { incoming ->
-                                        val dir = stagingDirResolver(folder)
-                                        if (dir == null) true else storageManager.canAcceptBytes(dir, incoming)
+                                        if (isThermallyPaused()) false
+                                        else {
+                                            val dir = stagingDirResolver(folder)
+                                            if (dir == null) true else storageManager.canAcceptBytes(dir, incoming)
+                                        }
                                     },
                                     onBeforeStorageFull = {
                                         val dir = stagingDirResolver(folder)
@@ -387,10 +433,7 @@ class Engine(
                                         if (active) cleanupEngine.markActive(path) else cleanupEngine.unmarkActive(path)
                                     },
                                     onLog = { tag, msg -> logs.info(tag, msg) },
-                                    stagingPathResolver = { node ->
-                                        val dir = stagingDirResolver(folder)
-                                        if (dir != null && node.id.startsWith(dir.path)) node.id else node.id
-                                    }
+                                    stagingPathResolver = { node -> nodePathResolver(folder, node) }
                                 ) { if (gen == generation) message = it }
                                 message = "Listening for paired devices"
                                 logs.info("HUB", "Hub listener started on port $PORT (v$LANTERN_VERSION)")
