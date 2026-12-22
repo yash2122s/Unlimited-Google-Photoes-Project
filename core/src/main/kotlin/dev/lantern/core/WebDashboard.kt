@@ -415,7 +415,7 @@ async function loadLedger(){
   const r=await fetch("/api/ledger?q="+encodeURIComponent(q)+"&state="+encodeURIComponent(sf),{headers:hdr()});
   if(!r.ok)return;
   const d=await r.json();
-  document.getElementById("ledger").innerHTML=d.records.map(x=>`<tr><td>${x.name}</td><td>${fmt(x.size)}</td><td><span class="pill">${x.state}</span></td><td>${x.cloudStatus}</td><td>${x.cleanupStatus}</td><td>${x.device||"—"}</td></tr>`).join("");
+  document.getElementById("ledger").innerHTML=d.records.map(x=>"<tr><td>"+x.name+"</td><td>"+fmt(x.size)+"</td><td><span class=\"pill\">"+x.state+"</span></td><td>"+x.cloudStatus+"</td><td>"+x.cleanupStatus+"</td><td>"+(x.device||"—")+"</td></tr>").join("");
 }
 async function loadLogs(){
   const r=await fetch("/api/logs",{headers:hdr()});

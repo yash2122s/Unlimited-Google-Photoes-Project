@@ -211,7 +211,7 @@ class CleanupEngine(
     private val historyLock = Any()
     @Volatile var history: List<CleanupHistoryEvent> = emptyList()
         private set
-    @Volatile var lastCleanupAt: Long
+    var lastCleanupAt: Long
         get() = settings["lastCleanupAt"].toLongOrNull() ?: 0L
         private set(value) { settings.put("lastCleanupAt" to value.toString()) }
 

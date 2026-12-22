@@ -149,6 +149,54 @@ Output ZIP: `dist\Lantern-Windows-x64.zip` (extract and launch `Lantern\Lantern.
 
 ---
 
+## Lantern v2.0 — Autonomous Zero-Touch Backup & Permanent Ledger
+
+Lantern **v2.0.0** (Android `versionCode = 2`) upgrades the app into an autonomous local staging backup system tailored for an always-on **Samsung Galaxy A70 Hub** + **Xiaomi 12 Pro / Redmi K20 Pro / Windows 11** senders.
+
+### What's New in v2.0
+- **Permanent Transactional Backup Ledger** (`ledger.v1.db` + `.bak` recovery): Tracks every file by `SHA-256` content hash, normalized per `(cloudDestinationId, sha256)`, with schema versioning, seamless v1.x receipt migration, CSV export, and **AES-256-GCM** encrypted backup/restore.
+- **21-State Lifecycle State Machine**: Strictly separates local transfer completion (`INTEGRITY_VERIFIED`) from cloud backup confirmation (`CLOUD_VERIFIED`).
+- **Zero-Reupload After Cleanup**: Even after verified staging copies are deleted from the Hub, senders still upload **0 bytes** for those files across restarts, renames, moves, and multiple devices.
+- **Honest Cloud Verification**: Google Photos does **not** expose an official API to confirm per-file backup status for media uploaded by the Google Photos Android app (`photoslibrary.readonly` was removed in March 2025). Lantern explicitly reports `USER_ASSISTED` capability and **keeps automatic deletion blocked** unless verifiable per-file proof exists.
+- **9-Rule Safe Cleanup Engine & Storage Protection**: Monitors real-time Hub capacity (`max(5 GB, 10%)` default reserve), attempts eligible cleanup first, pauses safely with `ERR STORAGE_FULL` when full, and reconciles crash-interrupted cleanups on restart.
+- **Event-Driven Automation**: Non-internet Wi-Fi `NetworkCallback` (works on offline LAN routers), debounced `MediaStore` observer, `JobScheduler` periodic cleanup checks (default every 5 hours), `LOCKED_BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` recovery, and optional Windows startup toggle.
+- **Material 3 Light/Dark Dashboards & Optional Local Web UI**: Live transfer speed in **MB/s** and **Mbps**, Hub battery/temperature/uptime, and an authenticated, zero-CDN embedded Web Dashboard on `http://<HUB_IP>:8788`.
+
+### Recommended Samsung Galaxy A70 Hub Setup
+1. Install `Lantern-Android-debug.apk` (v2.0.0) on your Samsung A70.
+2. Select **Receive as Hub** → **Choose folder** → create/select `Internal Storage/DCIM/Lantern/`.
+3. Open **Google Photos → Profile → Photos settings → Backup → Back up device folders** and enable `Lantern`.
+4. Tap **Battery setup** inside Lantern and set Android Battery Optimization to **Unrestricted** (also disable Samsung sleeping/deep-sleeping apps for Lantern).
+5. Tap **Start**. Optionally tap **Start Web UI** to monitor live stats and export ledger CSV from any LAN browser using the shown token.
+6. To safely free internal storage when Google Photos finishes backing up, use **Google Photos → Free up space** on the A70 (Google Photos only deletes items it confirms are backed up). Lantern's permanent ledger ensures removed items are never re-uploaded.
+
+### Physical-Device Test Checklist (20 Scenarios)
+1. 100 sender photos, 80 already on Hub → only 20 uploaded.
+2. Re-sync with no changes → 0 media bytes transferred.
+3. 1,000 cloud-verified staging files removed → 0 repeated uploads.
+4. Add 25 new photos → exactly 25 transferred.
+5. Disconnect Wi-Fi mid-video → resumes from last confirmed offset.
+6. Wi-Fi up with no internet → local sync succeeds, cloud stays pending/unknown, no deletion.
+7. Internet returns → Google Photos resumes backup independently.
+8. Hub storage hits reserve → transfers pause with `STORAGE_FULL` and no data loss.
+9. Two senders hold identical photo → one unique record/copy per destination.
+10. Rename/move already backed-up photo → 0 bytes re-uploaded.
+11. Edit photo keeping same byte size → change detected and uploaded.
+12. Reboot Samsung A70 → ledger persists and service recovers.
+13. Cloud verification unavailable → automatic deletion stays blocked.
+14. Local file modified after cloud verification → cleanup blocks deletion.
+15. Crash mid-cleanup → journal reconciles safely on restart.
+16. Sender returns after 10 days away → auto-reconnects and syncs incrementally.
+17. Screen off overnight → background sync continues within OS limits.
+18. Upgrade from v1.x → pairing, settings, and legacy receipts preserved.
+19. Switch cloud destination → previous confirmations not reused.
+20. Run cleanup → sender originals and Google Photos cloud copies untouched.
+
+See [PROJECT_STATE.md](PROJECT_STATE.md), [PROJECT_MAP.md](PROJECT_MAP.md), and [CHANGELOG.md](CHANGELOG.md) for full engineering details.
+
+---
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
