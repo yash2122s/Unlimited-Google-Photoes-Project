@@ -439,7 +439,7 @@ class Engine(
                             }
                             lastSyncAt = System.currentTimeMillis()
                             settings.put("lastSyncAt" to lastSyncAt.toString())
-                            lastScan = "Uploaded " + stats.uploaded + " · " + formatBytes(stats.bytes) + " · skipped " + stats.present
+                            lastScan = "Uploaded " + stats.uploaded + " · " + stats.bytes + " bytes · already present " + stats.present
                             if (stats.present > 0) ledger.recordDuplicateSkipped(stats.present)
                             if (stats.uploaded > 0) {
                                 logs.info("SYNC", "Uploaded ${stats.uploaded} file(s), ${formatBytes(stats.bytes)}, skipped ${stats.present}")
